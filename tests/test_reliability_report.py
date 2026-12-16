@@ -68,7 +68,7 @@ def test_slack_message_has_the_table_reasons_and_voice():
     assert "Most common reasons" in msg and "Full table: https://run" in msg
 
 
-def test_a_quiet_week_still_posts():
+def test_a_quiet_week_message_still_builds():
     rep = rr.build([], NOW)
     assert rep["records"] == 0 and rep["overall"] is None
     assert rr.slack_message(rep).startswith(":zzz: *Reliability report, 2026-10-19 to 2026-10-26.* Quiet week")
@@ -110,10 +110,16 @@ def test_main_reads_two_weeks_with_the_token_and_posts_once(tmp_path):
 
 
 def test_main_uses_the_configured_channel_and_worker(tmp_path):
-    f = Fetch(journal=(200, {"records": [], "malformed": 0}))
+    f = Fetch(journal=(200, {"records": WEEK, "malformed": 0}))
     assert rr.main(_env(tmp_path, SLACK_ALERT_CHANNEL="CX", WORKER_URL="https://other/"), f, NOW) == 0
     assert f.calls[0][1].startswith("https://other/journal?since=")
-    assert f.calls[1][3]["channel"] == "CX" and "Quiet week" in f.calls[1][3]["text"]
+    assert f.calls[1][3]["channel"] == "CX"
+
+
+def test_a_quiet_week_posts_nothing(tmp_path):
+    f = Fetch(journal=(200, {"records": [], "malformed": 0}))
+    assert rr.main(_env(tmp_path), f, NOW) == 0
+    assert not [c for c in f.calls if "slack.com" in c[1]]
 
 
 def test_an_unreadable_journal_is_reported_and_fails_the_job(tmp_path):

@@ -10,8 +10,9 @@ day, before anyone needs them, and spends no model tokens doing it:
 2. The pipeline's GitHub token can still write to every target repo
 3. The Slack bot token is valid
 4. The worker is up, and /content still refuses unauthenticated reads
-5. Every workflow's last run passed, and scheduled ones are still running
-6. The vector corpus is moving when the docs and releases move
+5. Every workflow's last run passed (failures older than a week are not
+   repeated), and scheduled ones are still running
+6. The corpus sync succeeded in the last two days
 
 Results go to the job summary every day. Slack hears about it only when
 something is warn or fail. Warnings never fail the job; only a crash of
@@ -38,11 +39,11 @@ import yaml
 GITHUB = "https://api.github.com"
 WRITE_REPOS = ["cs-flytbase/Documentation-revamp", "FlytBaseAILabs/flytbase-docs", "FlytBaseAILabs/flytbase-releases"]
 WORKFLOW_REPOS = WRITE_REPOS[:1] + ["FlytBaseAILabs/docagent-worker"] + WRITE_REPOS[1:]
-CONTENT_REPOS = ["FlytBaseAILabs/flytbase-docs", "FlytBaseAILabs/flytbase-releases"]
 CORPUS_WORKFLOW = ".github/workflows/corpus-refresh.yml"
 DEFAULT_WORKER = "https://docagent-worker.se-team-charlie.workers.dev"
 DEFAULT_CHANNEL = "C0BGB8F56JX"
-STALE_DAYS = 7
+CORPUS_MAX_AGE_DAYS = 2     # the sync runs daily
+FAILURE_ALERT_DAYS = 7      # an older failure has been seen and left; stop repeating it
 
 OK, WARN, FAIL, UNKNOWN = "ok", "warn", "fail", "unknown"
 ICON = {OK: ":white_check_mark:", WARN: ":warning:", FAIL: ":x:", UNKNOWN: ":grey_question:"}
@@ -262,7 +263,8 @@ def check_workflows(fetch, token: str, now: datetime, repos=WORKFLOW_REPOS) -> l
             status, runs = _gh(fetch, token, f"/repos/{repo}/actions/workflows/{wf['id']}/runs?status=completed&per_page=1")
             last = ((runs or {}).get("workflow_runs") or [None])[0] if isinstance(runs, dict) else None
             problems = []
-            if last and last.get("conclusion") in ("failure", "timed_out", "startup_failure"):
+            if last and last.get("conclusion") in ("failure", "timed_out", "startup_failure") \
+                    and now - _ts(last["created_at"]) <= timedelta(days=FAILURE_ALERT_DAYS):
                 problems.append((FAIL, f"last run {last['conclusion']} on {last.get('created_at', '')[:10]}",
                                  f"See {last.get('html_url', 'the Actions tab')}"))
             for cron in _schedules(fetch, token, repo, path):
@@ -280,11 +282,12 @@ def check_workflows(fetch, token: str, now: datetime, repos=WORKFLOW_REPOS) -> l
                 worst = FAIL if any(p[0] == FAIL for p in problems) else WARN
                 out.append(Result(name, worst, "; ".join(p[1] for p in problems), " ".join(p[2] for p in problems)))
             else:
-                out.append(Result(name, OK, f"last run {last.get('conclusion')}" if last else "no completed runs yet"))
+                out.append(Result(name, OK, f"last run {last.get('conclusion')} on {last.get('created_at', '')[:10]}"
+                                  if last else "no completed runs yet"))
     return out
 
 
-_VECTORS = re.compile(r"Total vectors:\s*([\d,]+)")
+_SYNC_ROW = re.compile(r"^\|?\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|\s*(\d+)\s*\|", re.M)
 
 
 def _run_log(fetch, token: str, repo: str, run_id: int) -> str:
@@ -298,63 +301,34 @@ def _run_log(fetch, token: str, repo: str, run_id: int) -> str:
         return blob.decode("utf-8", "replace") if isinstance(blob, (bytes, bytearray)) else ""
 
 
-def _vectors(log: str) -> int | None:
-    found = _VECTORS.findall(log)
-    return int(found[-1].replace(",", "")) if found else None
+def _sync_summary(log: str) -> str:
+    """The numbers from corpus_sync's summary table, or "" if the log has none.
+    Lines carry a timestamp prefix, so match the row anywhere on the line."""
+    rows = [m for line in log.splitlines() if (m := _SYNC_ROW.search(line.split("Z ", 1)[-1].strip()))]
+    if not rows:
+        return ""
+    scanned, added, updated, deleted, _repaired, _unchanged, _before, after = rows[-1].groups()
+    return f"{after} vectors, {scanned} pages scanned ({added} added, {updated} updated, {deleted} deleted)"
 
 
-def _pinecone_count(fetch, key: str, index: str) -> int | None:
-    if not key:
-        return None
-    status, data = fetch("GET", f"https://api.pinecone.io/indexes/{index}", {"Api-Key": key}, None, False)
-    host = data.get("host") if status == 200 and isinstance(data, dict) else None
-    if not host:
-        return None
-    status, stats = fetch("POST", f"https://{host}/describe_index_stats", {"Api-Key": key}, {}, False)
-    if status != 200 or not isinstance(stats, dict):
-        return None
-    return stats.get("totalVectorCount", stats.get("total_vector_count"))
-
-
-def check_corpus(fetch, token: str, now: datetime, pinecone_key: str = "", index: str = "flytbase-docs",
-                 repo: str = WRITE_REPOS[0]) -> Result:
+def check_corpus(fetch, token: str, now: datetime, repo: str = WRITE_REPOS[0]) -> Result:
+    """The sync reads the repos through the GitHub API, re-embeds only changed
+    pages, and alerts Slack itself when something goes wrong. What it cannot
+    report is that it stopped succeeding, so that is what this checks."""
     name = "Vector corpus freshness"
-    since = now - timedelta(days=STALE_DAYS)
-    status, data = _gh(fetch, token, f"/repos/{repo}/actions/workflows/corpus-refresh.yml/runs?status=success&per_page=20")
-    runs = (data or {}).get("workflow_runs") or [] if isinstance(data, dict) else []
-    recent = runs[0] if runs else None
-    older = next((r for r in runs if _ts(r["created_at"]) <= since), None)
-
-    current, recent_log = None, ""
-    if recent:
-        recent_log = _run_log(fetch, token, repo, recent["id"])
-        current = _vectors(recent_log)
-    pinecone_now = _pinecone_count(fetch, pinecone_key, index)
-    if pinecone_now is not None:
-        current = pinecone_now
-    previous = _vectors(_run_log(fetch, token, repo, older["id"])) if older else None
-
-    commits = 0
-    for r in CONTENT_REPOS:
-        status, data = _gh(fetch, token, f"/repos/{r}/commits?sha=main&since={since.strftime('%Y-%m-%dT%H:%M:%SZ')}&per_page=100")
-        if status == 200 and isinstance(data, list):
-            commits += len(data)
-
-    blocked = bool(re.search(r"429|Too Many Requests", recent_log))
-    fix = ("The refresh crawls the websites, which block it. It should read the docs and releases repos "
-           "through the GitHub API (P1 corpus fix).")
-    if current is None or previous is None:
-        return Result(name, WARN if blocked else UNKNOWN,
-                      f"cannot compare vector counts (now: {current}, {STALE_DAYS} days ago: {previous})"
-                      + ("; the last refresh was rate-limited (429)" if blocked else ""), fix if blocked else
-                      "Check the corpus-refresh logs for a 'Total vectors' line, or set PINECONE_API_KEY.")
-    if current == previous and commits:
-        return Result(name, WARN, f"{current} vectors, unchanged in {STALE_DAYS} days while the docs and "
-                      f"releases repos had {commits} commit(s) to main"
-                      + ("; the last refresh was rate-limited (429)" if blocked else ""), fix)
-    if blocked:
-        return Result(name, WARN, f"{current} vectors, but the last refresh was rate-limited (429)", fix)
-    return Result(name, OK, f"{current} vectors ({current - previous:+d} in {STALE_DAYS} days, {commits} content commit(s))")
+    status, data = _gh(fetch, token, f"/repos/{repo}/actions/workflows/corpus-refresh.yml/runs?status=success&per_page=1")
+    if status != 200 or not isinstance(data, dict):
+        return Result(name, UNKNOWN, _no_answer(status, data) or f"cannot list corpus-refresh runs (HTTP {status})",
+                      "Give the health check token Actions read access to this repo.")
+    runs = data.get("workflow_runs") or []
+    if not runs:
+        return Result(name, WARN, "the corpus sync has never succeeded", "Run Corpus Refresh by hand and read its log.")
+    last = runs[0]
+    if now - _ts(last["created_at"]) > timedelta(days=CORPUS_MAX_AGE_DAYS):
+        return Result(name, WARN, f"last successful sync on {last['created_at'][:10]}",
+                      f"Son of Anton is answering from an old index. See {last.get('html_url', 'the Actions tab')}")
+    detail = _sync_summary(_run_log(fetch, token, repo, last["id"])) or "synced"
+    return Result(name, OK, f"{detail}, on {last['created_at'][:10]}")
 
 
 # ── Output ────────────────────────────────────────────────────────────
@@ -405,7 +379,7 @@ def run_checks(env: dict, fetch=http, now: datetime | None = None) -> list[Resul
         lambda: [check_slack(fetch, env.get("SLACK_BOT_TOKEN", ""))],
         lambda: check_worker(fetch, env.get("WORKER_URL") or DEFAULT_WORKER),
         lambda: check_workflows(fetch, gh, now),
-        lambda: [check_corpus(fetch, gh, now, env.get("PINECONE_API_KEY", ""), env.get("PINECONE_INDEX_NAME") or "flytbase-docs")],
+        lambda: [check_corpus(fetch, gh, now)],
     ]
     names = ["OpenRouter credit", "GitHub write access", "Slack bot token", "Worker", "Workflows", "Vector corpus freshness"]
     results: list[Result] = []
@@ -418,9 +392,9 @@ def run_checks(env: dict, fetch=http, now: datetime | None = None) -> list[Resul
     return results
 
 
-def main(env=None, fetch=http) -> int:
+def main(env=None, fetch=http, now: datetime | None = None) -> int:
     env = dict(os.environ if env is None else env)
-    results = run_checks(env, fetch)
+    results = run_checks(env, fetch, now)
     table = summary_table(results)
     print(table)
     if env.get("GITHUB_STEP_SUMMARY"):

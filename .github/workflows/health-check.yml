@@ -2,8 +2,8 @@ name: Health Check (Daily)
 
 # Checks what every Son of Anton run depends on, once a day, before anyone
 # needs it: OpenRouter credit, GitHub token write access, Slack token, the
-# worker (up, and /content locked), every workflow's last run, and whether
-# the vector corpus moves when the docs do. Spends no model tokens.
+# worker (up, and /content locked), every workflow's last run, and that
+# the corpus sync is still succeeding. Spends no model tokens.
 # Posts to Slack only when something is wrong. Warnings never fail the job.
 
 on:
@@ -30,8 +30,6 @@ jobs:
           GH_TOKEN: ${{ secrets.FLYTBASE_GITHUB_TOKEN }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
-          PINECONE_API_KEY: ${{ secrets.PINECONE_API_KEY }}
-          PINECONE_INDEX_NAME: flytbase-docs
           SLACK_ALERT_CHANNEL: ${{ vars.SLACK_ALERT_CHANNEL }}
           WORKER_URL: ${{ vars.WORKER_URL }}
           OPENROUTER_MIN_USD: ${{ vars.OPENROUTER_MIN_USD }}
