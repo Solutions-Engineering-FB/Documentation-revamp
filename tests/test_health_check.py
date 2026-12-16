@@ -162,6 +162,14 @@ def test_workflows_failed_stale_disabled_and_skipped():
     assert "pages-build-deployment" not in out
 
 
+def test_workflows_old_failure_is_not_repeated():
+    # feedback-trigger.yml failed once in August and alerted every day for months.
+    f = _workflows({"o/r": [({"id": 2, "path": ".github/workflows/feedback.yml", "state": "active"},
+                             {"conclusion": "failure", "created_at": iso(hc.FAILURE_ALERT_DAYS + 1)}, None, None)]})
+    r = hc.check_workflows(f, "t", NOW, repos=["o/r"])[0]
+    assert r.status == OK and "failure" in r.detail
+
+
 def test_workflows_on_time_schedule_is_ok():
     f = _workflows({"o/r": [({"id": 3, "path": ".github/workflows/c.yml", "state": "active"},
                              {"conclusion": "success", "created_at": iso(5)}, "0 12 * * 0", {"created_at": iso(5)})]})
@@ -175,50 +183,40 @@ def test_workflows_repo_not_visible_is_unknown():
 
 # ── Corpus ───────────────────────────────────────────────────────────
 
-def _corpus(recent_log, older_log, commits=3, pinecone=None):
-    f = Fake({
+SYNC_LOG = ("2026-12-15T22:18:57.2Z | Pages scanned | Added | Updated | Deleted | Repaired | Unchanged | Vectors before | Vectors after | Duration |\n"
+            "2026-12-15T22:18:57.2Z |---|---|---|---|---|---|---|---|---|\n"
+            "2026-12-15T22:18:57.2Z | 296 | 0 | 1 | 0 | 0 | 295 | 1967 | 1969 | 5s |\n"
+            "2026-12-15T22:17:23.8Z Using cached jiter-0.18.0-cp310 sha 4291 run 2502 429")
+
+
+def _corpus(days_ago=1, log=SYNC_LOG):
+    return Fake({
         ("GET", r"corpus-refresh\.yml/runs"): (200, {"workflow_runs": [
-            {"id": 10, "created_at": iso(1)}, {"id": 9, "created_at": iso(8)}]}),
-        ("GET", r"/runs/10/logs"): (200, logzip(recent_log)),
-        ("GET", r"/runs/9/logs"): (200, logzip(older_log)),
-        ("GET", r"flytbase-docs/commits"): (200, [{}] * commits),
-        ("GET", r"flytbase-releases/commits"): (200, []),
+            {"id": 10, "created_at": iso(days_ago), "html_url": "https://gh/run/10"}]}),
+        ("GET", r"/runs/10/logs"): (200, logzip(log)),
     })
-    if pinecone is not None:
-        f.add(("GET", "api.pinecone.io/indexes/flytbase-docs"), (200, {"host": "idx.pinecone.io"}))
-        f.add(("POST", "idx.pinecone.io/describe_index_stats"), (200, {"totalVectorCount": pinecone}))
-    return f
 
 
-def test_corpus_frozen_while_docs_change_warns():
-    r = hc.check_corpus(_corpus("  Total vectors: 971", "  Total vectors: 971"), "t", NOW)
-    assert r.status == WARN and "971 vectors, unchanged" in r.detail and "3 commit" in r.detail
+def test_corpus_recent_sync_is_ok_and_reports_its_numbers():
+    r = hc.check_corpus(_corpus(), "t", NOW)
+    assert r.status == OK and "1969 vectors, 296 pages scanned (0 added, 1 updated, 0 deleted)" in r.detail
 
 
-def test_corpus_rate_limited_warns_and_says_why():
-    r = hc.check_corpus(_corpus("429 Client Error: Too Many Requests\n  Total vectors: 1000", "  Total vectors: 971"), "t", NOW)
-    assert r.status == WARN and "429" in r.detail and "GitHub API" in r.fix
+def test_corpus_digits_in_log_noise_are_not_a_rate_limit():
+    # The old check matched "429" inside hashes and timestamps and warned every day.
+    r = hc.check_corpus(_corpus(log="sha 4291 node:2502 429"), "t", NOW)
+    assert r.status == OK and "429" not in r.detail
 
 
-def test_corpus_growing_is_ok():
-    r = hc.check_corpus(_corpus("  Total vectors: 1,050", "  Total vectors: 971"), "t", NOW)
-    assert r.status == OK and "+79" in r.detail
+def test_corpus_old_sync_warns():
+    r = hc.check_corpus(_corpus(days_ago=3), "t", NOW)
+    assert r.status == WARN and "last successful sync" in r.detail and "https://gh/run/10" in r.fix
 
 
-def test_corpus_unchanged_but_no_content_commits_is_ok():
-    assert hc.check_corpus(_corpus("Total vectors: 971", "Total vectors: 971", commits=0), "t", NOW).status == OK
-
-
-def test_corpus_pinecone_count_wins_over_log():
-    r = hc.check_corpus(_corpus("Total vectors: 971", "Total vectors: 971", pinecone=1200), "t", NOW, pinecone_key="p")
-    assert r.status == OK and "1200 vectors" in r.detail
-
-
-def test_corpus_undeterminable_is_unknown_not_ok():
-    r = hc.check_corpus(Fake(), "t", NOW)
-    assert r.status == UNKNOWN
-    r = hc.check_corpus(_corpus("no count here", "no count here"), "t", NOW)
-    assert r.status == UNKNOWN
+def test_corpus_never_synced_warns_and_unreadable_is_unknown():
+    f = Fake({("GET", r"corpus-refresh\.yml/runs"): (200, {"workflow_runs": []})})
+    assert hc.check_corpus(f, "t", NOW).status == WARN
+    assert hc.check_corpus(Fake(), "t", NOW).status == UNKNOWN
 
 
 # ── HTTP: timeouts and retries ───────────────────────────────────────
@@ -260,10 +258,8 @@ ALL_OK = {
     ("GET", r"/content\?"): (401, "Unauthorized"),
     ("GET", r"workers\.dev/$"): (200, "Son of Anton is running"),
     ("GET", r"/actions/workflows\?"): (200, {"workflows": []}),
-    ("GET", r"corpus-refresh\.yml/runs"): (200, {"workflow_runs": [{"id": 10, "created_at": iso(1)}, {"id": 9, "created_at": iso(8)}]}),
-    ("GET", r"/runs/10/logs"): (200, logzip("Total vectors: 1000")),
-    ("GET", r"/runs/9/logs"): (200, logzip("Total vectors: 971")),
-    ("GET", r"/commits"): (200, []),
+    ("GET", r"corpus-refresh\.yml/runs"): (200, {"workflow_runs": [{"id": 10, "created_at": iso(1)}]}),
+    ("GET", r"/runs/10/logs"): (200, logzip(SYNC_LOG)),
 }
 ENV = {"GH_TOKEN": "g", "OPENROUTER_API_KEY": "o", "SLACK_BOT_TOKEN": "s"}
 
@@ -280,7 +276,7 @@ def test_one_crashing_check_does_not_stop_the_others():
 def test_no_message_when_everything_is_ok(tmp_path):
     f = Fake(ALL_OK)
     summary = tmp_path / "summary.md"
-    assert hc.main({**ENV, "GITHUB_STEP_SUMMARY": str(summary)}, f) == 0
+    assert hc.main({**ENV, "GITHUB_STEP_SUMMARY": str(summary)}, f, NOW) == 0
     assert not any("chat.postMessage" in c[1] for c in f.calls)
     text = summary.read_text()
     assert "| OpenRouter credit | :white_check_mark: ok |" in text and "Slack alert" not in text
@@ -309,7 +305,7 @@ def test_alert_channel_is_configurable():
 def test_failed_slack_post_is_recorded_in_the_summary(tmp_path):
     f = Fake(ALL_OK).add(("GET", "openrouter.ai"), (401, {})).add(("POST", "chat.postMessage"), (200, {"ok": False, "error": "channel_not_found"}))
     summary = tmp_path / "s.md"
-    assert hc.main({**ENV, "GITHUB_STEP_SUMMARY": str(summary)}, f) == 0
+    assert hc.main({**ENV, "GITHUB_STEP_SUMMARY": str(summary)}, f, NOW) == 0
     assert "The Slack alert could not be posted (chat.postMessage did not return ok)" in summary.read_text()
 
 

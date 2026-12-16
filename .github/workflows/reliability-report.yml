@@ -1,8 +1,8 @@
 name: Reliability Report (Weekly)
 
 # Per-capability success rates for Son of Anton, from the run journal every
-# run writes (worker /journal). Posts ONE Slack message every Monday, even in
-# a quiet week, so silence never means broken. Fails only if the journal
+# run writes (worker /journal). Posts ONE Slack message every Monday, and
+# nothing in a quiet week with no runs. Fails only if the journal
 # cannot be read or the report cannot be posted, which is itself the alert.
 
 on:

@@ -7,8 +7,9 @@ each capability's runs and ok / repaired / flagged / failed rates, the
 end-of-run invariants, the most common reasons things were flagged or
 failed, and the change against the week before.
 
-It always posts, even in a quiet week, so silence never means "broken". If
-the journal cannot be read, that is itself reported, and the job fails.
+A quiet week (no runs) posts nothing: the daily health check already says
+when something is broken. If the journal cannot be read, that is reported,
+and the job fails.
 
 Run as: python3 -m src.reliability_report
 """
@@ -257,6 +258,9 @@ def main(env=None, fetch=http, now: datetime | None = None) -> int:
         exit_code = 0
     print(rep_md)
     _write_summary(env, rep_md)
+    if not error and not rep["records"]:
+        print("Quiet week: nothing posted.")
+        return 0
     try:
         posted = bool(token) and post_slack(fetch, token, channel, message)
         why = "no SLACK_BOT_TOKEN" if not token else "chat.postMessage did not return ok"
