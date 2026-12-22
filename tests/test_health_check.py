@@ -85,7 +85,7 @@ def test_openrouter_thresholds_are_configurable():
 
 def test_github_write_access():
     f = Fake({
-        ("GET", r"/repos/cs-flytbase/Documentation-revamp$"): (200, {"permissions": {"push": True}}),
+        ("GET", r"/repos/Solutions-Engineering-FB/Documentation-revamp$"): (200, {"permissions": {"push": True}}),
         ("GET", r"/repos/FlytBaseAILabs/flytbase-docs$"): (200, {"permissions": {"push": False}}),
     })
     ok, ro, missing = hc.check_github_repos(f, "t")

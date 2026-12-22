@@ -23,7 +23,7 @@ Do this once on your machine. You don't need to repeat this every time.
 Open your terminal and run:
 
 ```bash
-git clone https://github.com/cs-flytbase/Documentation-revamp.git
+git clone https://github.com/Solutions-Engineering-FB/Documentation-revamp.git
 cd Documentation-revamp
 ```
 
@@ -189,7 +189,7 @@ Replace `your-feature-name` with your actual folder name.
 As soon as you push, GitHub Actions detects the new bundle and starts the pipeline automatically. You don't need to do anything.
 
 To watch the progress:
-1. Go to `https://github.com/cs-flytbase/Documentation-revamp/actions`
+1. Go to `https://github.com/Solutions-Engineering-FB/Documentation-revamp/actions`
 2. You'll see a run called **Documentation Pipeline** at the top
 3. Click on it to watch the logs in real time
 4. The run takes approximately **4-6 minutes**
@@ -197,7 +197,7 @@ To watch the progress:
 ### If You Want to Trigger It Manually
 
 If the automatic trigger didn't fire, or you want to re-run:
-1. Go to `https://github.com/cs-flytbase/Documentation-revamp/actions`
+1. Go to `https://github.com/Solutions-Engineering-FB/Documentation-revamp/actions`
 2. Click **Documentation Pipeline** in the left sidebar
 3. Click **Run workflow** (top right)
 4. In the **bundle_name** field, type your feature folder name exactly (e.g. `site-pointers`)
