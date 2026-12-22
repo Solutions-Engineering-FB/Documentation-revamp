@@ -37,7 +37,7 @@ from datetime import datetime, timedelta, timezone
 import yaml
 
 GITHUB = "https://api.github.com"
-WRITE_REPOS = ["cs-flytbase/Documentation-revamp", "FlytBaseAILabs/flytbase-docs", "FlytBaseAILabs/flytbase-releases"]
+WRITE_REPOS = ["Solutions-Engineering-FB/Documentation-revamp", "FlytBaseAILabs/flytbase-docs", "FlytBaseAILabs/flytbase-releases"]
 WORKFLOW_REPOS = WRITE_REPOS[:1] + ["FlytBaseAILabs/docagent-worker"] + WRITE_REPOS[1:]
 CORPUS_WORKFLOW = ".github/workflows/corpus-refresh.yml"
 DEFAULT_WORKER = "https://docagent-worker.se-team-charlie.workers.dev"

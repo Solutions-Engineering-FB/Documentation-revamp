@@ -205,7 +205,7 @@ def test_report_failure_posts_once_and_fails_the_job(tmp_path):
     summary = tmp_path / "s.md"
     slack, journal = _opener({"ok": True}), _opener(_http(404))
     env = {"GITHUB_STEP_SUMMARY": str(summary), "SLACK_BOT_TOKEN": "x", "CONTENT_TOKEN": "t",
-           "GITHUB_RUN_ID": "9", "GITHUB_REPOSITORY": "cs-flytbase/Documentation-revamp"}
+           "GITHUB_RUN_ID": "9", "GITHUB_REPOSITORY": "Solutions-Engineering-FB/Documentation-revamp"}
     code = report([Result("a", True), Result("placement", False, "under Live Video Feed")], env=env,
                   slack_opener=slack, journal_opener=journal)
     assert code == 1 and len(slack.calls) == 1
